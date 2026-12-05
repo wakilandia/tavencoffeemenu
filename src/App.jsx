@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { supabase } from './supabaseClient';
 
 const BUCKET = 'pixvault-images';
-const DEFAULT_ALBUM_SLUG = 'taven-coffee-menu';
+const DEFAULT_ALBUM_TITLE = 'Taven Coffee Menu';
 
 export default function App() {
   const [album, setAlbum] = useState(null);
@@ -21,7 +21,7 @@ export default function App() {
   const lastTapTime = useRef(0);
 
   useEffect(() => {
-    document.title = 'Taven Coffee Menu';
+    document.title = DEFAULT_ALBUM_TITLE;
     const params = new URLSearchParams(window.location.search);
     const shareFlag = params.get('view') === 'share';
     setIsShareView(shareFlag);
@@ -29,35 +29,48 @@ export default function App() {
     loadAlbumAndImages(params.get('album'));
   }, []);
 
-  async function loadAlbumAndImages(requestedSlug) {
+  async function loadAlbumAndImages(requestedIdOrSlug) {
     setLoading(true);
     setError('');
     try {
-      const slug = requestedSlug || DEFAULT_ALBUM_SLUG;
-      let { data: foundAlbum, error: albumErr } = await supabase
-        .from('albums')
-        .select('*')
-        .eq('slug', slug)
-        .maybeSingle();
+      let currentAlbum = null;
 
-      if (albumErr) throw albumErr;
+      if (requestedIdOrSlug) {
+        const { data: byId } = await supabase
+          .from('albums')
+          .select('*')
+          .eq('id', requestedIdOrSlug)
+          .maybeSingle();
+        currentAlbum = byId;
+      }
 
-      if (!foundAlbum) {
+      if (!currentAlbum) {
+        const { data: firstAlbum, error: listErr } = await supabase
+          .from('albums')
+          .select('*')
+          .order('created_at', { ascending: true })
+          .limit(1)
+          .maybeSingle();
+        if (listErr) throw listErr;
+        currentAlbum = firstAlbum;
+      }
+
+      if (!currentAlbum) {
         const { data: created, error: createErr } = await supabase
           .from('albums')
-          .insert([{ title: 'Taven Coffee Menu', slug }])
+          .insert([{ title: DEFAULT_ALBUM_TITLE }])
           .select()
           .single();
         if (createErr) throw createErr;
-        foundAlbum = created;
+        currentAlbum = created;
       }
 
-      setAlbum(foundAlbum);
+      setAlbum(currentAlbum);
 
       const { data: rows, error: imgErr } = await supabase
         .from('album_images')
         .select('*')
-        .eq('album_id', foundAlbum.id)
+        .eq('album_id', currentAlbum.id)
         .order('sort_order', { ascending: true })
         .order('created_at', { ascending: true });
 
@@ -98,7 +111,7 @@ export default function App() {
           .replace(/\.[^/.]+$/, '')
           .replace(/[^a-zA-Z0-9_-]/g, '_')
           .slice(0, 32);
-        const path = `${album.slug}/${Date.now()}_${i}_${safeBase}.${ext}`;
+        const path = `menu/${Date.now()}_${i}_${safeBase}.${ext}`;
 
         const { error: uploadErr } = await supabase.storage
           .from(BUCKET)
@@ -198,13 +211,13 @@ export default function App() {
 
   async function handleShare() {
     const url = new URL(window.location.href);
-    url.searchParams.set('album', album?.slug || DEFAULT_ALBUM_SLUG);
+    if (album?.id) url.searchParams.set('album', album.id);
     url.searchParams.set('view', 'share');
     const shareUrl = url.toString();
 
     try {
       if (navigator.share) {
-        await navigator.share({ title: 'Taven Coffee Menu', url: shareUrl });
+        await navigator.share({ title: DEFAULT_ALBUM_TITLE, url: shareUrl });
       } else if (navigator.clipboard) {
         await navigator.clipboard.writeText(shareUrl);
         showToast('Share link copied');
@@ -222,9 +235,8 @@ export default function App() {
 
   return (
     <div style={styles.page}>
-      {/* Top Bar: Taven Coffee Menu + Share / Edit */}
       <header style={styles.header}>
-        <div style={styles.brandTitle}>Taven Coffee Menu</div>
+        <div style={styles.brandTitle}>{DEFAULT_ALBUM_TITLE}</div>
 
         <div style={styles.headerActions}>
           {!isShareView && (
@@ -256,7 +268,6 @@ export default function App() {
 
       {notice && <div style={styles.noticeBanner}>{notice}</div>}
 
-      {/* Full-bleed stage on mobile */}
       <main style={styles.main}>
         {loading ? (
           <div style={styles.emptyBox}>Loading menu...</div>
@@ -268,7 +279,7 @@ export default function App() {
                 type="button"
                 disabled={uploading}
                 onClick={() => fileInputRef.current?.click()}
-                style={styles.primaryBtn}
+                style={styles.chooseBtn}
               >
                 {uploading ? 'Uploading...' : 'Choose Images'}
               </button>
@@ -337,7 +348,6 @@ export default function App() {
               )}
             </div>
 
-            {/* Navigation & Thumbnail Strip (no description/caption block) */}
             <div style={styles.controlsWrap}>
               <div style={styles.navRow}>
                 <button
@@ -509,7 +519,6 @@ const styles = {
     textAlign: 'center',
   },
   main: {
-    flex: 1,
     display: 'flex',
     flexDirection: 'column',
     width: '100%',
@@ -629,6 +638,17 @@ const styles = {
     gap: '8px',
     marginTop: '2px',
   },
+  chooseBtn: {
+    padding: '11px 20px',
+    borderRadius: '10px',
+    border: 'none',
+    backgroundColor: '#0284c7',
+    color: '#ffffff',
+    fontSize: '14px',
+    fontWeight: 600,
+    cursor: 'pointer',
+    alignSelf: 'center',
+  },
   primaryBtn: {
     flex: 1,
     padding: '10px 14px',
@@ -651,13 +671,12 @@ const styles = {
     cursor: 'pointer',
   },
   emptyBox: {
-    flex: 1,
     display: 'flex',
     flexDirection: 'column',
     alignItems: 'center',
     justifyContent: 'center',
-    padding: '32px 16px',
-    gap: '12px',
+    padding: '48px 16px',
+    gap: '14px',
     color: '#94a3b8',
   },
   emptyTitle: {
