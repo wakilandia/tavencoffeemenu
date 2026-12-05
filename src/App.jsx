@@ -3,6 +3,25 @@ import { supabase } from './supabaseClient';
 
 const BUCKET = 'pixvault-images';
 const DEFAULT_ALBUM_TITLE = 'Taven Coffee Menu';
+const MIN_SCALE = 1;
+const MAX_SCALE = 4;
+
+function getTouchDistance(touches) {
+  const dx = touches[0].clientX - touches[1].clientX;
+  const dy = touches[0].clientY - touches[1].clientY;
+  return Math.hypot(dx, dy);
+}
+
+function clampPan(x, y, scale, stageEl) {
+  if (scale <= 1 || !stageEl) return { x: 0, y: 0 };
+  const rect = stageEl.getBoundingClientRect();
+  const maxOffsetX = ((scale - 1) * rect.width) / 2 + 40;
+  const maxOffsetY = ((scale - 1) * rect.height) / 2 + 40;
+  return {
+    x: Math.max(-maxOffsetX, Math.min(maxOffsetX, x)),
+    y: Math.max(-maxOffsetY, Math.min(maxOffsetY, y)),
+  };
+}
 
 export default function App() {
   const [album, setAlbum] = useState(null);
@@ -14,13 +33,40 @@ export default function App() {
   const [notice, setNotice] = useState('');
   const [isShareView, setIsShareView] = useState(false);
   const [isEditMode, setIsEditMode] = useState(false);
-  const [isZoomed, setIsZoomed] = useState(false);
+  const [scale, setScale] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [isDragging, setIsDragging] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const fileInputRef = useRef(null);
   const stageRef = useRef(null);
-  const touchStartX = useRef(null);
   const lastTapTime = useRef(0);
+  const gestureRef = useRef({
+    mode: null, // 'swipe' | 'pan' | 'pinch'
+    startX: 0,
+    startY: 0,
+    startPanX: 0,
+    startPanY: 0,
+    initialDist: 0,
+    initialScale: 1,
+  });
+
+  const isZoomed = scale > 1.01;
+
+  function resetZoom() {
+    setScale(1);
+    setPan({ x: 0, y: 0 });
+  }
+
+  function setZoomLevel(nextScale) {
+    const clamped = Math.max(MIN_SCALE, Math.min(MAX_SCALE, Number(nextScale.toFixed(2))));
+    if (clamped <= 1) {
+      resetZoom();
+      return;
+    }
+    setScale(clamped);
+    setPan((prev) => clampPan(prev.x, prev.y, clamped, stageRef.current));
+  }
 
   useEffect(() => {
     document.title = DEFAULT_ALBUM_TITLE;
@@ -37,6 +83,7 @@ export default function App() {
         document.fullscreenElement || document.webkitFullscreenElement
       );
       setIsFullscreen(active);
+      resetZoom();
     }
 
     document.addEventListener('fullscreenchange', onFullscreenChange);
@@ -95,7 +142,7 @@ export default function App() {
       if (imgErr) throw imgErr;
       setImages(rows || []);
       setActiveIndex(0);
-      setIsZoomed(false);
+      resetZoom();
     } catch (err) {
       setError(`Failed to load menu: ${err.message || err}`);
     } finally {
@@ -163,7 +210,7 @@ export default function App() {
       const nextList = [...images, ...insertedRows];
       setImages(nextList);
       setActiveIndex(nextList.length - insertedRows.length);
-      setIsZoomed(false);
+      resetZoom();
       showToast(`Uploaded ${insertedRows.length} image${insertedRows.length > 1 ? 's' : ''}`);
     } catch (err) {
       setError(`Upload failed: ${err.message || err}`);
@@ -190,7 +237,7 @@ export default function App() {
       const updated = images.filter((_, idx) => idx !== activeIndex);
       setImages(updated);
       setActiveIndex((prev) => Math.max(0, Math.min(prev, updated.length - 1)));
-      setIsZoomed(false);
+      resetZoom();
       showToast('Removed image');
     } catch (err) {
       setError(`Delete failed: ${err.message || err}`);
@@ -201,580 +248,36 @@ export default function App() {
     if (!images.length) return;
     const wrapped = (idx + images.length) % images.length;
     setActiveIndex(wrapped);
-    setIsZoomed(false);
+    resetZoom();
   }
 
   function handleTouchStart(e) {
+    if (e.touches.length === 2) {
+      gestureRef.current = {
+        mode: 'pinch',
+        startX: 0,
+        startY: 0,
+        startPanX: pan.x,
+        startPanY: pan.y,
+        initialDist: getTouchDistance(e.touches),
+        initialScale: scale,
+      };
+      setIsDragging(false);
+      return;
+    }
+
     if (e.touches.length === 1) {
-      touchStartX.current = e.touches[0].clientX;
-    }
-  }
-
-  function handleTouchEnd(e) {
-    if (touchStartX.current === null || isZoomed) return;
-    const deltaX = e.changedTouches[0].clientX - touchStartX.current;
-    touchStartX.current = null;
-    if (Math.abs(deltaX) > 45) {
-      if (deltaX < 0) goTo(activeIndex + 1);
-      else goTo(activeIndex - 1);
-    }
-  }
-
-  function handleStageTap() {
-    const now = Date.now();
-    if (now - lastTapTime.current < 280) {
-      setIsZoomed((z) => !z);
-    }
-    lastTapTime.current = now;
-  }
-
-  async function toggleFullscreen(e) {
-    if (e) e.stopPropagation();
-    const el = stageRef.current;
-
-    try {
-      const currentlyFs = Boolean(
-        document.fullscreenElement || document.webkitFullscreenElement
-      );
-
-      if (!isFullscreen) {
-        setIsZoomed(false);
-        if (el?.requestFullscreen) {
-          await el.requestFullscreen();
-          setIsFullscreen(true);
-        } else if (el?.webkitRequestFullscreen) {
-          el.webkitRequestFullscreen();
-          setIsFullscreen(true);
-        } else {
-          setIsFullscreen(true);
-        }
+      const t = e.touches[0];
+      if (scale > 1.01) {
+        gestureRef.current = {
+          mode: 'pan',
+          startX: t.clientX,
+          startY: t.clientY,
+          startPanX: pan.x,
+          startPanY: pan.y,
+          initialDist: 0,
+          initialScale: scale,
+        };
+        setIsDragging(true);
       } else {
-        if (currentlyFs && document.exitFullscreen) {
-          await document.exitFullscreen();
-        } else if (currentlyFs && document.webkitExitFullscreen) {
-          document.webkitExitFullscreen();
-        }
-        setIsFullscreen(false);
-      }
-    } catch {
-      setIsFullscreen((prev) => !prev);
-    }
-  }
-
-  async function handleShare() {
-    const url = new URL(window.location.href);
-    if (album?.id) url.searchParams.set('album', album.id);
-    url.searchParams.set('view', 'share');
-    const shareUrl = url.toString();
-
-    try {
-      if (navigator.share) {
-        await navigator.share({ title: DEFAULT_ALBUM_TITLE, url: shareUrl });
-      } else if (navigator.clipboard) {
-        await navigator.clipboard.writeText(shareUrl);
-        showToast('Share link copied');
-      }
-    } catch {
-      if (navigator.clipboard) {
-        await navigator.clipboard.writeText(shareUrl);
-        showToast('Share link copied');
-      }
-    }
-  }
-
-  const currentImage = images[activeIndex] || null;
-  const canEdit = isEditMode && !isShareView;
-
-  return (
-    <div style={styles.page}>
-      <header style={styles.header}>
-        <div style={styles.brandTitle}>{DEFAULT_ALBUM_TITLE}</div>
-
-        <div style={styles.headerActions}>
-          {!isShareView && (
-            <button
-              type="button"
-              onClick={() => setIsEditMode((v) => !v)}
-              style={{
-                ...styles.pillBtn,
-                ...(isEditMode ? styles.pillBtnActive : {}),
-              }}
-            >
-              {isEditMode ? 'Done' : 'Edit'}
-            </button>
-          )}
-          <button type="button" onClick={handleShare} style={styles.shareBtn}>
-            Share
-          </button>
-        </div>
-      </header>
-
-      {error && (
-        <div style={styles.errorBanner}>
-          <span>{error}</span>
-          <button type="button" onClick={() => setError('')} style={styles.bannerClose}>
-            ✕
-          </button>
-        </div>
-      )}
-
-      {notice && <div style={styles.noticeBanner}>{notice}</div>}
-
-      <main style={styles.main}>
-        {loading ? (
-          <div style={styles.emptyBox}>Loading menu...</div>
-        ) : images.length === 0 ? (
-          <div style={styles.emptyBox}>
-            <p style={styles.emptyTitle}>No menu pages uploaded yet</p>
-            {canEdit && (
-              <button
-                type="button"
-                disabled={uploading}
-                onClick={() => fileInputRef.current?.click()}
-                style={styles.chooseBtn}
-              >
-                {uploading ? 'Uploading...' : 'Choose Images'}
-              </button>
-            )}
-          </div>
-        ) : (
-          <>
-            <div
-              ref={stageRef}
-              style={isFullscreen ? styles.stageFullscreen : styles.stage}
-              onTouchStart={handleTouchStart}
-              onTouchEnd={handleTouchEnd}
-              onClick={handleStageTap}
-            >
-              <img
-                src={currentImage.image_url || currentImage.public_url}
-                alt={currentImage.title || `Menu page ${activeIndex + 1}`}
-                style={{
-                  ...styles.stageImg,
-                  height: isFullscreen ? '100%' : '72dvh',
-                  transform: isZoomed ? 'scale(1.85)' : 'scale(1)',
-                  cursor: isZoomed ? 'zoom-out' : 'zoom-in',
-                }}
-                draggable={false}
-              />
-
-              <div style={styles.counterBadge}>
-                {activeIndex + 1} / {images.length}
-              </div>
-
-              <button
-                type="button"
-                aria-label={isFullscreen ? 'Exit full screen' : 'Enter full screen'}
-                onClick={toggleFullscreen}
-                style={styles.fullscreenBtn}
-              >
-                {isFullscreen ? '✕' : '⛶'}
-              </button>
-
-              <button
-                type="button"
-                aria-label="Toggle zoom"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setIsZoomed((z) => !z);
-                }}
-                style={styles.zoomBtn}
-              >
-                {isZoomed ? '−' : '+'}
-              </button>
-
-              {images.length > 1 && (
-                <>
-                  <button
-                    type="button"
-                    aria-label="Previous image"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      goTo(activeIndex - 1);
-                    }}
-                    style={{ ...styles.arrowBtn, left: 10 }}
-                  >
-                    ‹
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Next image"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      goTo(activeIndex + 1);
-                    }}
-                    style={{ ...styles.arrowBtn, right: 10 }}
-                  >
-                    ›
-                  </button>
-                </>
-              )}
-            </div>
-
-            <div style={styles.controlsWrap}>
-              <div style={styles.navRow}>
-                <button
-                  type="button"
-                  onClick={() => goTo(activeIndex - 1)}
-                  disabled={images.length <= 1}
-                  style={styles.navBtn}
-                >
-                  ‹ Prev
-                </button>
-
-                <span style={styles.modeTag}>
-                  {isShareView ? 'View Only' : isEditMode ? 'Editing' : 'View Only'}
-                </span>
-
-                <button
-                  type="button"
-                  onClick={() => goTo(activeIndex + 1)}
-                  disabled={images.length <= 1}
-                  style={styles.navBtn}
-                >
-                  Next ›
-                </button>
-              </div>
-
-              {images.length > 1 && (
-                <div style={styles.thumbStrip}>
-                  {images.map((item, idx) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => goTo(idx)}
-                      style={{
-                        ...styles.thumbBtn,
-                        borderColor: idx === activeIndex ? '#38bdf8' : 'transparent',
-                      }}
-                    >
-                      <img
-                        src={item.image_url || item.public_url}
-                        alt={`Page ${idx + 1}`}
-                        style={styles.thumbImg}
-                      />
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {canEdit && (
-                <div style={styles.editBar}>
-                  <button
-                    type="button"
-                    disabled={uploading}
-                    onClick={() => fileInputRef.current?.click()}
-                    style={styles.primaryBtn}
-                  >
-                    {uploading ? 'Uploading...' : '+ Add Images'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleDeleteCurrent}
-                    style={styles.dangerBtn}
-                  >
-                    Delete Current
-                  </button>
-                </div>
-              )}
-            </div>
-          </>
-        )}
-      </main>
-
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="image/*"
-        multiple
-        onChange={(e) => handleFilesSelected(e.target.files)}
-        style={{ display: 'none' }}
-      />
-    </div>
-  );
-}
-
-const styles = {
-  page: {
-    minHeight: '100dvh',
-    backgroundColor: '#0b0f17',
-    color: '#f8fafc',
-    fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-    display: 'flex',
-    flexDirection: 'column',
-  },
-  header: {
-    position: 'sticky',
-    top: 0,
-    zIndex: 20,
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    padding: '10px 14px',
-    backgroundColor: 'rgba(11, 15, 23, 0.92)',
-    backdropFilter: 'blur(10px)',
-    borderBottom: '1px solid rgba(148, 163, 184, 0.14)',
-  },
-  brandTitle: {
-    fontSize: '16px',
-    fontWeight: 700,
-    letterSpacing: '0.01em',
-    color: '#f8fafc',
-  },
-  headerActions: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: '8px',
-  },
-  pillBtn: {
-    padding: '6px 12px',
-    borderRadius: '999px',
-    border: '1px solid rgba(148, 163, 184, 0.28)',
-    backgroundColor: '#141c2b',
-    color: '#e2e8f0',
-    fontSize: '13px',
-    fontWeight: 600,
-    cursor: 'pointer',
-  },
-  pillBtnActive: {
-    borderColor: '#38bdf8',
-    backgroundColor: 'rgba(56, 189, 248, 0.16)',
-    color: '#7dd3fc',
-  },
-  shareBtn: {
-    padding: '6px 14px',
-    borderRadius: '999px',
-    border: 'none',
-    backgroundColor: '#0ea5e9',
-    color: '#ffffff',
-    fontSize: '13px',
-    fontWeight: 600,
-    cursor: 'pointer',
-  },
-  errorBanner: {
-    margin: '8px 12px 0',
-    padding: '10px 12px',
-    borderRadius: '10px',
-    backgroundColor: 'rgba(127, 29, 29, 0.55)',
-    border: '1px solid rgba(248, 113, 113, 0.45)',
-    color: '#fecaca',
-    fontSize: '13px',
-    display: 'flex',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    gap: '8px',
-  },
-  bannerClose: {
-    background: 'none',
-    border: 'none',
-    color: '#fecaca',
-    fontSize: '15px',
-    cursor: 'pointer',
-  },
-  noticeBanner: {
-    margin: '8px 12px 0',
-    padding: '8px 12px',
-    borderRadius: '10px',
-    backgroundColor: 'rgba(14, 165, 233, 0.18)',
-    border: '1px solid rgba(56, 189, 248, 0.35)',
-    color: '#bae6fd',
-    fontSize: '13px',
-    textAlign: 'center',
-  },
-  main: {
-    display: 'flex',
-    flexDirection: 'column',
-    width: '100%',
-    maxWidth: '900px',
-    margin: '0 auto',
-  },
-  stage: {
-    position: 'relative',
-    width: '100%',
-    minHeight: '72dvh',
-    backgroundColor: '#05070c',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    overflow: 'hidden',
-    userSelect: 'none',
-  },
-  stageFullscreen: {
-    position: 'fixed',
-    inset: 0,
-    zIndex: 50,
-    width: '100vw',
-    height: '100dvh',
-    backgroundColor: '#05070c',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    overflow: 'hidden',
-    userSelect: 'none',
-  },
-  stageImg: {
-    width: '100%',
-    height: '72dvh',
-    objectFit: 'contain',
-    transition: 'transform 0.2s ease',
-    display: 'block',
-  },
-  counterBadge: {
-    position: 'absolute',
-    top: '12px',
-    left: '12px',
-    padding: '4px 10px',
-    borderRadius: '8px',
-    backgroundColor: 'rgba(15, 23, 42, 0.78)',
-    color: '#f8fafc',
-    fontSize: '12px',
-    fontWeight: 600,
-    zIndex: 5,
-  },
-  fullscreenBtn: {
-    position: 'absolute',
-    top: '12px',
-    right: '52px',
-    width: '32px',
-    height: '32px',
-    borderRadius: '8px',
-    border: '1px solid rgba(148, 163, 184, 0.3)',
-    backgroundColor: 'rgba(15, 23, 42, 0.78)',
-    color: '#f8fafc',
-    fontSize: '15px',
-    lineHeight: 1,
-    cursor: 'pointer',
-    zIndex: 5,
-  },
-  zoomBtn: {
-    position: 'absolute',
-    top: '12px',
-    right: '12px',
-    width: '32px',
-    height: '32px',
-    borderRadius: '8px',
-    border: '1px solid rgba(148, 163, 184, 0.3)',
-    backgroundColor: 'rgba(15, 23, 42, 0.78)',
-    color: '#f8fafc',
-    fontSize: '18px',
-    lineHeight: 1,
-    cursor: 'pointer',
-    zIndex: 5,
-  },
-  arrowBtn: {
-    position: 'absolute',
-    top: '50%',
-    transform: 'translateY(-50%)',
-    width: '38px',
-    height: '38px',
-    borderRadius: '999px',
-    border: '1px solid rgba(148, 163, 184, 0.25)',
-    backgroundColor: 'rgba(15, 23, 42, 0.72)',
-    color: '#f8fafc',
-    fontSize: '22px',
-    lineHeight: 1,
-    cursor: 'pointer',
-    zIndex: 5,
-  },
-  controlsWrap: {
-    padding: '10px 12px 18px',
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '10px',
-  },
-  navRow: {
-    display: 'grid',
-    gridTemplateColumns: '1fr auto 1fr',
-    alignItems: 'center',
-    gap: '8px',
-  },
-  navBtn: {
-    padding: '10px 12px',
-    borderRadius: '10px',
-    border: '1px solid rgba(148, 163, 184, 0.22)',
-    backgroundColor: '#111827',
-    color: '#f1f5f9',
-    fontSize: '14px',
-    fontWeight: 600,
-    cursor: 'pointer',
-  },
-  modeTag: {
-    fontSize: '12px',
-    color: '#94a3b8',
-    padding: '0 8px',
-    textAlign: 'center',
-  },
-  thumbStrip: {
-    display: 'flex',
-    gap: '8px',
-    overflowX: 'auto',
-    paddingBottom: '4px',
-  },
-  thumbBtn: {
-    padding: 0,
-    borderRadius: '8px',
-    border: '2px solid transparent',
-    overflow: 'hidden',
-    flexShrink: 0,
-    width: '62px',
-    height: '62px',
-    backgroundColor: '#111827',
-    cursor: 'pointer',
-  },
-  thumbImg: {
-    width: '100%',
-    height: '100%',
-    objectFit: 'cover',
-    display: 'block',
-  },
-  editBar: {
-    display: 'flex',
-    gap: '8px',
-    marginTop: '2px',
-  },
-  chooseBtn: {
-    padding: '11px 20px',
-    borderRadius: '10px',
-    border: 'none',
-    backgroundColor: '#0284c7',
-    color: '#ffffff',
-    fontSize: '14px',
-    fontWeight: 600,
-    cursor: 'pointer',
-    alignSelf: 'center',
-  },
-  primaryBtn: {
-    flex: 1,
-    padding: '10px 14px',
-    borderRadius: '10px',
-    border: 'none',
-    backgroundColor: '#0284c7',
-    color: '#ffffff',
-    fontSize: '14px',
-    fontWeight: 600,
-    cursor: 'pointer',
-  },
-  dangerBtn: {
-    padding: '10px 14px',
-    borderRadius: '10px',
-    border: '1px solid rgba(248, 113, 113, 0.35)',
-    backgroundColor: 'rgba(127, 29, 29, 0.35)',
-    color: '#fca5a5',
-    fontSize: '14px',
-    fontWeight: 600,
-    cursor: 'pointer',
-  },
-  emptyBox: {
-    display: 'flex',
-    flexDirection: 'column',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: '48px 16px',
-    gap: '14px',
-    color: '#94a3b8',
-  },
-  emptyTitle: {
-    margin: 0,
-    fontSize: '15px',
-  },
-};
+        gestureRef.current
