@@ -123,20 +123,20 @@ export default function App() {
         const publicUrl = pubData?.publicUrl;
 
         const { data: inserted, error: dbErr } = await supabase
-          .from('album_images')
-          .insert([
-            {
-              album_id: album.id,
-              title: safeBase,
-              caption: '',
-              storage_path: path,
-              image_url: publicUrl,
-              sort_order: baseOrder + i,
-            },
-          ])
-          .select()
-          .single();
-
+  .from('album_images')
+  .insert([
+    {
+      album_id: album.id,
+      title: safeBase,
+      caption: '',
+      storage_path: path,
+      image_url: publicUrl,
+      public_url: publicUrl,
+      sort_order: baseOrder + i,
+    },
+  ])
+  .select()
+  .single();
         if (dbErr) throw dbErr;
         insertedRows.push(inserted);
       }
