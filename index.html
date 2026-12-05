@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+    />
+    <title>PixVault — Mobile Photo Gallery</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+      tailwind.config = {
+        darkMode: 'class',
+        theme: {
+          extend: {
+            colors: {
+              vaultbg: '#0b0d12',
+              vaultcard: '#131722',
+              vaultborder: '#23293a',
+              vaultaccent: '#38bdf8',
+            },
+          },
+        },
+      };
+    </script>
+  </head>
+  <body class="bg-vaultbg text-slate-100 antialiased selection:bg-sky-500/30">
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>
