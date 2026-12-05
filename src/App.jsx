@@ -1,825 +1,667 @@
 import React, { useEffect, useRef, useState } from 'react';
-import {
-  ChevronLeft,
-  ChevronRight,
-  Upload,
-  Plus,
-  Trash2,
-  Share2,
-  Check,
-  Edit3,
-  Eye,
-  FolderOpen,
-  X,
-  ArrowLeft,
-  ArrowRight,
-  ZoomIn,
-  ZoomOut,
-  Image as ImageIcon,
-} from 'lucide-react';
 import { supabase } from './supabaseClient';
 
-const BUCKET_NAME = 'pixvault-images';
-
-async function compressImage(file, maxWidth = 1920, quality = 0.85) {
-  if (!file.type.startsWith('image/')) return file;
-
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const img = new Image();
-      img.onload = () => {
-        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
-
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-
-        canvas.toBlob(
-          (blob) => {
-            if (!blob) return resolve(file);
-            const cleanName = file.name.replace(/\.[^/.]+$/, '') + '.jpg';
-            resolve(new File([blob], cleanName, { type: 'image/jpeg' }));
-          },
-          'image/jpeg',
-          quality
-        );
-      };
-      img.src = event.target.result;
-    };
-    reader.readAsDataURL(file);
-  });
-}
+const BUCKET = 'pixvault-images';
+const DEFAULT_ALBUM_SLUG = 'taven-coffee-menu';
 
 export default function App() {
-  const [albums, setAlbums] = useState([]);
-  const [currentAlbum, setCurrentAlbum] = useState(null);
+  const [album, setAlbum] = useState(null);
   const [images, setImages] = useState([]);
   const [activeIndex, setActiveIndex] = useState(0);
-
-  const [isShareMode, setIsShareMode] = useState(false);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [newAlbumTitle, setNewAlbumTitle] = useState('');
-  const [copied, setCopied] = useState(false);
-
-  const [uploading, setUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState('');
   const [loading, setLoading] = useState(true);
-  const [errorMsg, setErrorMsg] = useState('');
-  const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [isShareView, setIsShareView] = useState(false);
+  const [isEditMode, setIsEditMode] = useState(false);
+  const [isZoomed, setIsZoomed] = useState(false);
 
-  // Zoom & gesture state
-  const [zoomed, setZoomed] = useState(false);
-  const touchStartX = useRef(null);
-  const touchStartY = useRef(null);
-  const lastTapRef = useRef(0);
   const fileInputRef = useRef(null);
-  const thumbRefs = useRef([]);
+  const touchStartX = useRef(null);
+  const lastTapTime = useRef(0);
 
-  const currentImage = images[activeIndex] || null;
-
-  // Read URL params (?album=... & ?view=share)
   useEffect(() => {
+    document.title = 'Taven Coffee Menu';
     const params = new URLSearchParams(window.location.search);
-    const albumParam = params.get('album');
-    const viewParam = params.get('view');
-    if (viewParam === 'share') {
-      setIsShareMode(true);
-    }
-    initApp(albumParam);
+    const shareFlag = params.get('view') === 'share';
+    setIsShareView(shareFlag);
+    setIsEditMode(!shareFlag);
+    loadAlbumAndImages(params.get('album'));
   }, []);
 
-  // Keep active thumbnail scrolled into view
-  useEffect(() => {
-    const el = thumbRefs.current[activeIndex];
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
-    }
-    setZoomed(false);
-  }, [activeIndex, images.length]);
-
-  async function initApp(targetAlbumId) {
+  async function loadAlbumAndImages(requestedSlug) {
     setLoading(true);
-    setErrorMsg('');
-
-    const { data: albumList, error } = await supabase
-      .from('albums')
-      .select('*')
-      .order('created_at', { ascending: false });
-
-    if (error) {
-      setErrorMsg(`Failed to load albums: ${error.message}`);
-      setLoading(false);
-      return;
-    }
-
-    setAlbums(albumList || []);
-
-    let chosenAlbum = null;
-    if (targetAlbumId) {
-      chosenAlbum = (albumList || []).find((a) => a.id === targetAlbumId) || null;
-      if (!chosenAlbum) {
-        const { data: singleAlbum } = await supabase
-          .from('albums')
-          .select('*')
-          .eq('id', targetAlbumId)
-          .single();
-        chosenAlbum = singleAlbum || null;
-      }
-    }
-
-    if (!chosenAlbum && albumList && albumList.length > 0) {
-      chosenAlbum = albumList[0];
-    }
-
-    if (!chosenAlbum) {
-      const { data: created, error: createErr } = await supabase
+    setError('');
+    try {
+      const slug = requestedSlug || DEFAULT_ALBUM_SLUG;
+      let { data: foundAlbum, error: albumErr } = await supabase
         .from('albums')
-        .insert({ title: 'My First Gallery' })
-        .select()
-        .single();
+        .select('*')
+        .eq('slug', slug)
+        .maybeSingle();
 
-      if (createErr) {
-        setErrorMsg(`Could not create initial album: ${createErr.message}`);
-        setLoading(false);
-        return;
+      if (albumErr) throw albumErr;
+
+      if (!foundAlbum) {
+        const { data: created, error: createErr } = await supabase
+          .from('albums')
+          .insert([{ title: 'Taven Coffee Menu', slug }])
+          .select()
+          .single();
+        if (createErr) throw createErr;
+        foundAlbum = created;
       }
-      chosenAlbum = created;
-      setAlbums([created]);
-    }
 
-    await selectAlbum(chosenAlbum, false);
-    setLoading(false);
-  }
+      setAlbum(foundAlbum);
 
-  async function selectAlbum(album, updateUrl = true) {
-    setCurrentAlbum(album);
-    setActiveIndex(0);
-    setConfirmDeleteId(null);
+      const { data: rows, error: imgErr } = await supabase
+        .from('album_images')
+        .select('*')
+        .eq('album_id', foundAlbum.id)
+        .order('sort_order', { ascending: true })
+        .order('created_at', { ascending: true });
 
-    if (updateUrl && album?.id) {
-      const url = new URL(window.location.href);
-      url.searchParams.set('album', album.id);
-      window.history.replaceState({}, '', url);
-    }
-
-    const { data: rows, error } = await supabase
-      .from('album_images')
-      .select('*')
-      .eq('album_id', album.id)
-      .order('sort_order', { ascending: true })
-      .order('created_at', { ascending: true });
-
-    if (error) {
-      setErrorMsg(`Failed to load images: ${error.message}`);
-      setImages([]);
-    } else {
+      if (imgErr) throw imgErr;
       setImages(rows || []);
+      setActiveIndex(0);
+      setIsZoomed(false);
+    } catch (err) {
+      setError(`Failed to load menu: ${err.message || err}`);
+    } finally {
+      setLoading(false);
     }
   }
 
-  async function handleCreateAlbum(e) {
-    e.preventDefault();
-    const title = newAlbumTitle.trim() || 'Untitled Album';
-    setErrorMsg('');
-
-    const { data, error } = await supabase
-      .from('albums')
-      .insert({ title })
-      .select()
-      .single();
-
-    if (error) {
-      setErrorMsg(`Error creating album: ${error.message}`);
-      return;
-    }
-
-    setAlbums((prev) => [data, ...prev]);
-    setNewAlbumTitle('');
-    setDrawerOpen(false);
-    setIsShareMode(false);
-    await selectAlbum(data, true);
-  }
-
-  async function handleAlbumTitleSave(newTitle) {
-    if (!currentAlbum) return;
-    const cleaned = newTitle.trim() || 'Untitled Album';
-    setCurrentAlbum((prev) => ({ ...prev, title: cleaned }));
-    setAlbums((prev) =>
-      prev.map((a) => (a.id === currentAlbum.id ? { ...a, title: cleaned } : a))
-    );
-
-    const { error } = await supabase
-      .from('albums')
-      .update({ title: cleaned })
-      .eq('id', currentAlbum.id);
-
-    if (error) {
-      setErrorMsg(`Failed to rename album: ${error.message}`);
-    }
+  function showToast(msg) {
+    setNotice(msg);
+    setTimeout(() => {
+      setNotice((prev) => (prev === msg ? '' : prev));
+    }, 2500);
   }
 
   async function handleFilesSelected(fileList) {
-    if (!fileList || fileList.length === 0 || !currentAlbum) return;
+    if (!fileList || fileList.length === 0 || !album) return;
     const files = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
-    if (files.length === 0) return;
+    if (!files.length) return;
 
     setUploading(true);
-    setErrorMsg('');
+    setError('');
 
-    let nextOrder =
-      images.length > 0 ? Math.max(...images.map((i) => i.sort_order || 0)) + 1 : 0;
+    try {
+      const baseOrder = images.length;
+      const insertedRows = [];
 
-    const insertedRows = [];
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        const ext = (file.name.split('.').pop() || 'jpg').toLowerCase();
+        const safeBase = file.name
+          .replace(/\.[^/.]+$/, '')
+          .replace(/[^a-zA-Z0-9_-]/g, '_')
+          .slice(0, 32);
+        const path = `${album.slug}/${Date.now()}_${i}_${safeBase}.${ext}`;
 
-    for (let i = 0; i < files.length; i++) {
-      setUploadProgress(`Uploading ${i + 1} of ${files.length}...`);
-      const processed = await compressImage(files[i]);
-      const safeName = processed.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const storagePath = `${currentAlbum.id}/${Date.now()}-${i}-${safeName}`;
+        const { error: uploadErr } = await supabase.storage
+          .from(BUCKET)
+          .upload(path, file, { cacheControl: '3600', upsert: false });
 
-      const { error: uploadErr } = await supabase.storage
-        .from(BUCKET_NAME)
-        .upload(storagePath, processed, {
-          cacheControl: '3600',
-          upsert: false,
-        });
+        if (uploadErr) throw uploadErr;
 
-      if (uploadErr) {
-        setErrorMsg(`Upload failed for ${files[i].name}: ${uploadErr.message}`);
-        continue;
-      }
+        const { data: pubData } = supabase.storage.from(BUCKET).getPublicUrl(path);
+        const publicUrl = pubData?.publicUrl;
 
-      const { data: urlData } = supabase.storage
-        .from(BUCKET_NAME)
-        .getPublicUrl(storagePath);
-
-      const defaultTitle = files[i].name.replace(/\.[^/.]+$/, '');
-
-      const { data: dbRow, error: dbErr } = await supabase
-        .from('album_images')
-        .insert({
-          album_id: currentAlbum.id,
-          storage_path: storagePath,
-          public_url: urlData.publicUrl,
-          title: defaultTitle,
-          caption: '',
-          sort_order: nextOrder++,
-        })
-        .select()
-        .single();
-
-      if (dbErr) {
-        setErrorMsg(`Database error saving ${files[i].name}: ${dbErr.message}`);
-        continue;
-      }
-
-      insertedRows.push(dbRow);
-    }
-
-    if (insertedRows.length > 0) {
-      const updated = [...images, ...insertedRows];
-      setImages(updated);
-      setActiveIndex(updated.length - insertedRows.length);
-    }
-
-    setUploading(false);
-    setUploadProgress('');
-    if (fileInputRef.current) fileInputRef.current.value = '';
-  }
-
-  async function handleUpdateMeta(imageId, field, value) {
-    setImages((prev) =>
-      prev.map((img) => (img.id === imageId ? { ...img, [field]: value } : img))
-    );
-
-    const { error } = await supabase
-      .from('album_images')
-      .update({ [field]: value })
-      .eq('id', imageId);
-
-    if (error) {
-      setErrorMsg(`Could not save ${field}: ${error.message}`);
-    }
-  }
-
-  async function handleMoveImage(direction) {
-    const targetIdx = activeIndex + direction;
-    if (targetIdx < 0 || targetIdx >= images.length) return;
-
-    const reordered = [...images];
-    const [moved] = reordered.splice(activeIndex, 1);
-    reordered.splice(targetIdx, 0, moved);
-
-    const normalized = reordered.map((item, idx) => ({ ...item, sort_order: idx }));
-    setImages(normalized);
-    setActiveIndex(targetIdx);
-
-    await Promise.all(
-      normalized.map((item) =>
-        supabase
+        const { data: inserted, error: dbErr } = await supabase
           .from('album_images')
-          .update({ sort_order: item.sort_order })
-          .eq('id', item.id)
-      )
-    );
-  }
+          .insert([
+            {
+              album_id: album.id,
+              title: safeBase,
+              caption: '',
+              storage_path: path,
+              image_url: publicUrl,
+              sort_order: baseOrder + i,
+            },
+          ])
+          .select()
+          .single();
 
-  async function handleDeleteImage(image) {
-    setErrorMsg('');
+        if (dbErr) throw dbErr;
+        insertedRows.push(inserted);
+      }
 
-    if (image.storage_path) {
-      await supabase.storage.from(BUCKET_NAME).remove([image.storage_path]);
+      const nextList = [...images, ...insertedRows];
+      setImages(nextList);
+      setActiveIndex(nextList.length - insertedRows.length);
+      setIsZoomed(false);
+      showToast(`Uploaded ${insertedRows.length} image${insertedRows.length > 1 ? 's' : ''}`);
+    } catch (err) {
+      setError(`Upload failed: ${err.message || err}`);
+    } finally {
+      setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
     }
+  }
 
-    const { error } = await supabase
-      .from('album_images')
-      .delete()
-      .eq('id', image.id);
+  async function handleDeleteCurrent() {
+    const current = images[activeIndex];
+    if (!current) return;
+    setError('');
+    try {
+      if (current.storage_path) {
+        await supabase.storage.from(BUCKET).remove([current.storage_path]);
+      }
+      const { error: delErr } = await supabase
+        .from('album_images')
+        .delete()
+        .eq('id', current.id);
+      if (delErr) throw delErr;
 
-    if (error) {
-      setErrorMsg(`Failed to delete photo: ${error.message}`);
-      return;
+      const updated = images.filter((_, idx) => idx !== activeIndex);
+      setImages(updated);
+      setActiveIndex((prev) => Math.max(0, Math.min(prev, updated.length - 1)));
+      setIsZoomed(false);
+      showToast('Removed image');
+    } catch (err) {
+      setError(`Delete failed: ${err.message || err}`);
     }
-
-    const remaining = images.filter((item) => item.id !== image.id);
-    setImages(remaining);
-    setConfirmDeleteId(null);
-    setActiveIndex((prev) => Math.max(0, Math.min(prev, remaining.length - 1)));
   }
 
-  function goPrev() {
-    if (images.length === 0) return;
-    setActiveIndex((prev) => (prev > 0 ? prev - 1 : images.length - 1));
-  }
-
-  function goNext() {
-    if (images.length === 0) return;
-    setActiveIndex((prev) => (prev < images.length - 1 ? prev + 1 : 0));
+  function goTo(idx) {
+    if (!images.length) return;
+    const wrapped = (idx + images.length) % images.length;
+    setActiveIndex(wrapped);
+    setIsZoomed(false);
   }
 
   function handleTouchStart(e) {
-    if (zoomed || e.touches.length !== 1) return;
-    touchStartX.current = e.touches[0].clientX;
-    touchStartY.current = e.touches[0].clientY;
+    if (e.touches.length === 1) {
+      touchStartX.current = e.touches[0].clientX;
+    }
   }
 
   function handleTouchEnd(e) {
-    if (zoomed || touchStartX.current === null || !e.changedTouches.length) return;
-    const dx = e.changedTouches[0].clientX - touchStartX.current;
-    const dy = e.changedTouches[0].clientY - touchStartY.current;
+    if (touchStartX.current === null || isZoomed) return;
+    const deltaX = e.changedTouches[0].clientX - touchStartX.current;
     touchStartX.current = null;
-    touchStartY.current = null;
-
-    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.4) {
-      if (dx < 0) goNext();
-      else goPrev();
+    if (Math.abs(deltaX) > 45) {
+      if (deltaX < 0) goTo(activeIndex + 1);
+      else goTo(activeIndex - 1);
     }
   }
 
-  function handleImageTap() {
+  function handleStageTap() {
     const now = Date.now();
-    if (now - lastTapRef.current < 280) {
-      setZoomed((z) => !z);
+    if (now - lastTapTime.current < 280) {
+      setIsZoomed((z) => !z);
     }
-    lastTapRef.current = now;
+    lastTapTime.current = now;
   }
 
-  async function handleCopyShareLink() {
-    if (!currentAlbum) return;
+  async function handleShare() {
     const url = new URL(window.location.href);
-    url.searchParams.set('album', currentAlbum.id);
+    url.searchParams.set('album', album?.slug || DEFAULT_ALBUM_SLUG);
     url.searchParams.set('view', 'share');
+    const shareUrl = url.toString();
 
     try {
-      await navigator.clipboard.writeText(url.toString());
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      if (navigator.share) {
+        await navigator.share({ title: 'Taven Coffee Menu', url: shareUrl });
+      } else if (navigator.clipboard) {
+        await navigator.clipboard.writeText(shareUrl);
+        showToast('Share link copied');
+      }
     } catch {
-      setErrorMsg('Could not copy link automatically.');
+      if (navigator.clipboard) {
+        await navigator.clipboard.writeText(shareUrl);
+        showToast('Share link copied');
+      }
     }
   }
 
-  function toggleShareMode() {
-    const nextShare = !isShareMode;
-    setIsShareMode(nextShare);
-    const url = new URL(window.location.href);
-    if (nextShare) {
-      url.searchParams.set('view', 'share');
-    } else {
-      url.searchParams.delete('view');
-    }
-    window.history.replaceState({}, '', url);
-  }
+  const currentImage = images[activeIndex] || null;
+  const canEdit = isEditMode && !isShareView;
 
   return (
-    <div className="min-h-screen bg-vaultbg text-slate-100 flex flex-col items-center">
-      {/* Hidden multi-file picker */}
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="image/*"
-        multiple
-        className="hidden"
-        onChange={(e) => handleFilesSelected(e.target.files)}
-      />
+    <div style={styles.page}>
+      {/* Top Bar: Taven Coffee Menu + Share / Edit */}
+      <header style={styles.header}>
+        <div style={styles.brandTitle}>Taven Coffee Menu</div>
 
-      {/* Top Mobile Bar */}
-      <header className="w-full max-w-2xl sticky top-0 z-30 bg-vaultbg/95 backdrop-blur border-b border-vaultborder px-3 py-2.5 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          {!isShareMode && (
+        <div style={styles.headerActions}>
+          {!isShareView && (
             <button
-              onClick={() => setDrawerOpen(true)}
-              aria-label="Open albums"
-              className="p-2 rounded-xl bg-vaultcard border border-vaultborder hover:border-sky-400/50 active:scale-95 transition"
+              type="button"
+              onClick={() => setIsEditMode((v) => !v)}
+              style={{
+                ...styles.pillBtn,
+                ...(isEditMode ? styles.pillBtnActive : {}),
+              }}
             >
-              <FolderOpen className="w-4 h-4 text-sky-400" />
+              {isEditMode ? 'Done' : 'Edit'}
             </button>
           )}
-          <div className="min-w-0">
-            <div className="text-[11px] uppercase tracking-wider text-sky-400 font-semibold">
-              PixVault
-            </div>
-            {!isShareMode && currentAlbum ? (
-              <input
-                type="text"
-                value={currentAlbum.title}
-                onChange={(e) => handleAlbumTitleSave(e.target.value)}
-                aria-label="Album title"
-                className="bg-transparent text-sm font-semibold text-white focus:outline-none focus:underline truncate w-full max-w-[180px] sm:max-w-[240px]"
-              />
-            ) : (
-              <div className="text-sm font-semibold text-white truncate">
-                {currentAlbum?.title || 'Shared Gallery'}
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            onClick={toggleShareMode}
-            title={isShareMode ? 'Switch to Editor' : 'Switch to Share View'}
-            className="px-2.5 py-1.5 rounded-xl text-xs font-medium bg-vaultcard border border-vaultborder hover:border-slate-500 flex items-center gap-1.5 active:scale-95 transition"
-          >
-            {isShareMode ? (
-              <>
-                <Edit3 className="w-3.5 h-3.5 text-sky-400" />
-                <span>Edit</span>
-              </>
-            ) : (
-              <>
-                <Eye className="w-3.5 h-3.5 text-slate-300" />
-                <span>Preview</span>
-              </>
-            )}
-          </button>
-
-          <button
-            onClick={handleCopyShareLink}
-            className="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-sky-500 text-slate-950 hover:bg-sky-400 flex items-center gap-1.5 active:scale-95 transition"
-          >
-            {copied ? (
-              <>
-                <Check className="w-3.5 h-3.5" />
-                <span>Copied</span>
-              </>
-            ) : (
-              <>
-                <Share2 className="w-3.5 h-3.5" />
-                <span>Share</span>
-              </>
-            )}
+          <button type="button" onClick={handleShare} style={styles.shareBtn}>
+            Share
           </button>
         </div>
       </header>
 
-      {/* Main Mobile Container */}
-      <main className="w-full max-w-2xl flex-1 flex flex-col px-3 py-3 gap-3">
-        {errorMsg && (
-          <div className="p-3 rounded-xl bg-rose-950/70 border border-rose-500/40 text-rose-200 text-xs flex items-start justify-between gap-2">
-            <span>{errorMsg}</span>
-            <button onClick={() => setErrorMsg('')} aria-label="Dismiss error">
-              <X className="w-4 h-4 shrink-0" />
-            </button>
-          </div>
-        )}
+      {error && (
+        <div style={styles.errorBanner}>
+          <span>{error}</span>
+          <button type="button" onClick={() => setError('')} style={styles.bannerClose}>
+            ✕
+          </button>
+        </div>
+      )}
 
-        {uploading && (
-          <div className="p-3 rounded-xl bg-sky-950/60 border border-sky-500/40 text-sky-200 text-xs font-medium flex items-center gap-2">
-            <div className="w-3.5 h-3.5 rounded-full border-2 border-sky-400 border-t-transparent animate-spin" />
-            <span>{uploadProgress || 'Uploading images to Supabase...'}</span>
-          </div>
-        )}
+      {notice && <div style={styles.noticeBanner}>{notice}</div>}
 
+      {/* Full-bleed stage on mobile */}
+      <main style={styles.main}>
         {loading ? (
-          <div className="flex-1 flex items-center justify-center text-slate-400 text-sm">
-            Loading gallery...
-          </div>
+          <div style={styles.emptyBox}>Loading menu...</div>
         ) : images.length === 0 ? (
-          /* Empty Upload Dropzone */
-          <div
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              e.preventDefault();
-              if (!isShareMode) handleFilesSelected(e.dataTransfer.files);
-            }}
-            className="flex-1 min-h-[380px] rounded-2xl border-2 border-dashed border-vaultborder bg-vaultcard/60 flex flex-col items-center justify-center text-center p-6 gap-4"
-          >
-            <div className="w-14 h-14 rounded-2xl bg-sky-500/10 border border-sky-500/30 flex items-center justify-center">
-              <ImageIcon className="w-7 h-7 text-sky-400" />
-            </div>
-            <div>
-              <h2 className="text-base font-semibold text-white">
-                {isShareMode ? 'This album has no photos yet' : 'Upload multiple images'}
-              </h2>
-              <p className="text-xs text-slate-400 mt-1 max-w-xs">
-                {isShareMode
-                  ? 'Photos added to this album will appear here.'
-                  : 'Tap below or drag and drop photos to upload them straight to Supabase Storage.'}
-              </p>
-            </div>
-            {!isShareMode && (
+          <div style={styles.emptyBox}>
+            <p style={styles.emptyTitle}>No menu pages uploaded yet</p>
+            {canEdit && (
               <button
+                type="button"
+                disabled={uploading}
                 onClick={() => fileInputRef.current?.click()}
-                className="px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-sm font-semibold flex items-center gap-2 active:scale-95 transition"
+                style={styles.primaryBtn}
               >
-                <Upload className="w-4 h-4" />
-                <span>Choose Images</span>
+                {uploading ? 'Uploading...' : 'Choose Images'}
               </button>
             )}
           </div>
         ) : (
           <>
-            {/* Stage Viewer */}
             <div
+              style={styles.stage}
               onTouchStart={handleTouchStart}
               onTouchEnd={handleTouchEnd}
-              className="relative w-full aspect-[4/3] sm:aspect-[16/10] bg-black rounded-2xl border border-vaultborder overflow-hidden flex items-center justify-center select-none"
+              onClick={handleStageTap}
             >
               <img
-                src={currentImage.public_url}
-                alt={currentImage.title || `Slide ${activeIndex + 1}`}
-                onClick={handleImageTap}
-                className={`max-h-full max-w-full object-contain transition-transform duration-200 cursor-zoom-in ${
-                  zoomed ? 'scale-[2.2] cursor-zoom-out' : 'scale-100'
-                }`}
+                src={currentImage.image_url}
+                alt={currentImage.title || `Menu page ${activeIndex + 1}`}
+                style={{
+                  ...styles.stageImg,
+                  transform: isZoomed ? 'scale(1.85)' : 'scale(1)',
+                  cursor: isZoomed ? 'zoom-out' : 'zoom-in',
+                }}
+                draggable={false}
               />
 
-              {/* Counter Badge */}
-              <div className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-black/70 backdrop-blur text-xs font-semibold text-white border border-white/10">
+              <div style={styles.counterBadge}>
                 {activeIndex + 1} / {images.length}
               </div>
 
-              {/* Zoom Toggle */}
               <button
-                onClick={() => setZoomed((z) => !z)}
+                type="button"
                 aria-label="Toggle zoom"
-                className="absolute top-3 right-3 p-2 rounded-full bg-black/70 backdrop-blur text-white border border-white/10 hover:bg-black/90 active:scale-95 transition"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setIsZoomed((z) => !z);
+                }}
+                style={styles.zoomBtn}
               >
-                {zoomed ? (
-                  <ZoomOut className="w-4 h-4 text-sky-400" />
-                ) : (
-                  <ZoomIn className="w-4 h-4" />
-                )}
+                {isZoomed ? '−' : '+'}
               </button>
 
-              {/* Floating Prev / Next Arrows */}
               {images.length > 1 && (
                 <>
                   <button
-                    onClick={goPrev}
+                    type="button"
                     aria-label="Previous image"
-                    className="absolute left-2.5 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-black/65 hover:bg-black/85 text-white border border-white/15 active:scale-95 transition"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      goTo(activeIndex - 1);
+                    }}
+                    style={{ ...styles.arrowBtn, left: 10 }}
                   >
-                    <ChevronLeft className="w-5 h-5" />
+                    ‹
                   </button>
                   <button
-                    onClick={goNext}
+                    type="button"
                     aria-label="Next image"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-black/65 hover:bg-black/85 text-white border border-white/15 active:scale-95 transition"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      goTo(activeIndex + 1);
+                    }}
+                    style={{ ...styles.arrowBtn, right: 10 }}
                   >
-                    <ChevronRight className="w-5 h-5" />
+                    ›
                   </button>
                 </>
               )}
             </div>
 
-            {/* Dedicated Prev / Next + Add Photos Bar */}
-            <div className="grid grid-cols-3 gap-2">
-              <button
-                onClick={goPrev}
-                disabled={images.length <= 1}
-                className="py-2.5 px-3 rounded-xl bg-vaultcard border border-vaultborder hover:border-sky-400/50 disabled:opacity-40 flex items-center justify-center gap-1.5 text-sm font-semibold active:scale-95 transition"
-              >
-                <ChevronLeft className="w-4 h-4 text-sky-400" />
-                <span>Prev</span>
-              </button>
-
-              {!isShareMode ? (
+            {/* Navigation & Thumbnail Strip (no description/caption block) */}
+            <div style={styles.controlsWrap}>
+              <div style={styles.navRow}>
                 <button
-                  onClick={() => fileInputRef.current?.click()}
-                  className="py-2.5 px-3 rounded-xl bg-sky-500/15 border border-sky-500/40 hover:bg-sky-500/25 text-sky-300 flex items-center justify-center gap-1.5 text-sm font-semibold active:scale-95 transition"
+                  type="button"
+                  onClick={() => goTo(activeIndex - 1)}
+                  disabled={images.length <= 1}
+                  style={styles.navBtn}
                 >
-                  <Plus className="w-4 h-4" />
-                  <span>Add Photos</span>
+                  ‹ Prev
                 </button>
-              ) : (
-                <div className="py-2.5 px-3 rounded-xl bg-vaultcard/60 border border-vaultborder text-slate-400 flex items-center justify-center text-xs font-medium">
-                  View Only
+
+                <span style={styles.modeTag}>
+                  {isShareView ? 'View Only' : isEditMode ? 'Editing' : 'View Only'}
+                </span>
+
+                <button
+                  type="button"
+                  onClick={() => goTo(activeIndex + 1)}
+                  disabled={images.length <= 1}
+                  style={styles.navBtn}
+                >
+                  Next ›
+                </button>
+              </div>
+
+              {images.length > 1 && (
+                <div style={styles.thumbStrip}>
+                  {images.map((item, idx) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => goTo(idx)}
+                      style={{
+                        ...styles.thumbBtn,
+                        borderColor: idx === activeIndex ? '#38bdf8' : 'transparent',
+                      }}
+                    >
+                      <img
+                        src={item.image_url}
+                        alt={`Page ${idx + 1}`}
+                        style={styles.thumbImg}
+                      />
+                    </button>
+                  ))}
                 </div>
               )}
 
-              <button
-                onClick={goNext}
-                disabled={images.length <= 1}
-                className="py-2.5 px-3 rounded-xl bg-vaultcard border border-vaultborder hover:border-sky-400/50 disabled:opacity-40 flex items-center justify-center gap-1.5 text-sm font-semibold active:scale-95 transition"
-              >
-                <span>Next</span>
-                <ChevronRight className="w-4 h-4 text-sky-400" />
-              </button>
-            </div>
-
-            {/* Thumbnail Strip */}
-            <div className="flex gap-2 overflow-x-auto pb-1">
-              {images.map((img, idx) => {
-                const isActive = idx === activeIndex;
-                return (
+              {canEdit && (
+                <div style={styles.editBar}>
                   <button
-                    key={img.id}
-                    ref={(el) => (thumbRefs.current[idx] = el)}
-                    onClick={() => setActiveIndex(idx)}
-                    className={`relative w-16 h-16 shrink-0 rounded-xl overflow-hidden border-2 transition ${
-                      isActive
-                        ? 'border-sky-400 scale-[1.03]'
-                        : 'border-vaultborder opacity-65 hover:opacity-100'
-                    }`}
+                    type="button"
+                    disabled={uploading}
+                    onClick={() => fileInputRef.current?.click()}
+                    style={styles.primaryBtn}
                   >
-                    <img
-                      src={img.public_url}
-                      alt={img.title || `Thumb ${idx + 1}`}
-                      className="w-full h-full object-cover"
-                    />
-                    <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-black/75 text-[10px] font-bold text-white">
-                      {idx + 1}
-                    </span>
+                    {uploading ? 'Uploading...' : '+ Add Images'}
                   </button>
-                );
-              })}
-            </div>
-
-            {/* Caption / Metadata Card */}
-            <div className="rounded-2xl bg-vaultcard border border-vaultborder p-3.5 space-y-2.5">
-              {isShareMode ? (
-                <>
-                  <h3 className="text-sm font-semibold text-white">
-                    {currentImage.title || `Photo ${activeIndex + 1}`}
-                  </h3>
-                  {currentImage.caption ? (
-                    <p className="text-xs text-slate-300 leading-relaxed">
-                      {currentImage.caption}
-                    </p>
-                  ) : (
-                    <p className="text-xs text-slate-500 italic">No caption added.</p>
-                  )}
-                </>
-              ) : (
-                <>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
-                      Slide Details
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        onClick={() => handleMoveImage(-1)}
-                        disabled={activeIndex === 0}
-                        title="Move left"
-                        className="p-1.5 rounded-lg bg-vaultbg border border-vaultborder disabled:opacity-35 hover:border-slate-500"
-                      >
-                        <ArrowLeft className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={() => handleMoveImage(1)}
-                        disabled={activeIndex === images.length - 1}
-                        title="Move right"
-                        className="p-1.5 rounded-lg bg-vaultbg border border-vaultborder disabled:opacity-35 hover:border-slate-500"
-                      >
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </button>
-
-                      {confirmDeleteId === currentImage.id ? (
-                        <div className="flex items-center gap-1 ml-1">
-                          <button
-                            onClick={() => handleDeleteImage(currentImage)}
-                            className="px-2 py-1 rounded-lg bg-rose-600 text-white text-xs font-semibold"
-                          >
-                            Confirm
-                          </button>
-                          <button
-                            onClick={() => setConfirmDeleteId(null)}
-                            className="px-2 py-1 rounded-lg bg-vaultbg border border-vaultborder text-xs"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          onClick={() => setConfirmDeleteId(currentImage.id)}
-                          title="Delete photo"
-                          className="p-1.5 rounded-lg bg-rose-950/50 border border-rose-500/30 text-rose-300 hover:bg-rose-900/60 ml-1"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  <input
-                    type="text"
-                    value={currentImage.title || ''}
-                    onChange={(e) =>
-                      handleUpdateMeta(currentImage.id, 'title', e.target.value)
-                    }
-                    placeholder="Image title..."
-                    className="w-full px-3 py-2 rounded-xl bg-vaultbg border border-vaultborder text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
-                  />
-
-                  <textarea
-                    rows={2}
-                    value={currentImage.caption || ''}
-                    onChange={(e) =>
-                      handleUpdateMeta(currentImage.id, 'caption', e.target.value)
-                    }
-                    placeholder="Add a caption or note..."
-                    className="w-full px-3 py-2 rounded-xl bg-vaultbg border border-vaultborder text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-sky-400 resize-none"
-                  />
-                </>
+                  <button
+                    type="button"
+                    onClick={handleDeleteCurrent}
+                    style={styles.dangerBtn}
+                  >
+                    Delete Current
+                  </button>
+                </div>
               )}
             </div>
           </>
         )}
       </main>
 
-      {/* Slide-Out Albums Drawer */}
-      {drawerOpen && !isShareMode && (
-        <div className="fixed inset-0 z-50 flex">
-          <div
-            onClick={() => setDrawerOpen(false)}
-            className="fixed inset-0 bg-black/70 backdrop-blur-xs"
-          />
-          <aside className="relative z-10 w-80 max-w-[85vw] bg-vaultcard border-r border-vaultborder h-full p-4 flex flex-col gap-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-bold text-white">Your Albums</h2>
-              <button
-                onClick={() => setDrawerOpen(false)}
-                className="p-1.5 rounded-lg hover:bg-vaultbg"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCreateAlbum} className="flex gap-2">
-              <input
-                type="text"
-                value={newAlbumTitle}
-                onChange={(e) => setNewAlbumTitle(e.target.value)}
-                placeholder="New album name..."
-                className="flex-1 px-3 py-2 rounded-xl bg-vaultbg border border-vaultborder text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
-              />
-              <button
-                type="submit"
-                className="px-3 py-2 rounded-xl bg-sky-500 text-slate-950 text-xs font-bold hover:bg-sky-400"
-              >
-                Create
-              </button>
-            </form>
-
-            <div className="flex-1 overflow-y-auto space-y-1.5">
-              {albums.map((album) => {
-                const active = currentAlbum?.id === album.id;
-                return (
-                  <button
-                    key={album.id}
-                    onClick={() => {
-                      selectAlbum(album, true);
-                      setDrawerOpen(false);
-                    }}
-                    className={`w-full text-left px-3 py-2.5 rounded-xl text-xs font-medium transition truncate ${
-                      active
-                        ? 'bg-sky-500/20 border border-sky-400/50 text-sky-300'
-                        : 'bg-vaultbg/70 border border-transparent hover:border-vaultborder text-slate-200'
-                    }`}
-                  >
-                    {album.title}
-                  </button>
-                );
-              })}
-            </div>
-          </aside>
-        </div>
-      )}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        onChange={(e) => handleFilesSelected(e.target.files)}
+        style={{ display: 'none' }}
+      />
     </div>
   );
 }
+
+const styles = {
+  page: {
+    minHeight: '100dvh',
+    backgroundColor: '#0b0f17',
+    color: '#f8fafc',
+    fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+    display: 'flex',
+    flexDirection: 'column',
+  },
+  header: {
+    position: 'sticky',
+    top: 0,
+    zIndex: 20,
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: '10px 14px',
+    backgroundColor: 'rgba(11, 15, 23, 0.92)',
+    backdropFilter: 'blur(10px)',
+    borderBottom: '1px solid rgba(148, 163, 184, 0.14)',
+  },
+  brandTitle: {
+    fontSize: '16px',
+    fontWeight: 700,
+    letterSpacing: '0.01em',
+    color: '#f8fafc',
+  },
+  headerActions: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+  },
+  pillBtn: {
+    padding: '6px 12px',
+    borderRadius: '999px',
+    border: '1px solid rgba(148, 163, 184, 0.28)',
+    backgroundColor: '#141c2b',
+    color: '#e2e8f0',
+    fontSize: '13px',
+    fontWeight: 600,
+    cursor: 'pointer',
+  },
+  pillBtnActive: {
+    borderColor: '#38bdf8',
+    backgroundColor: 'rgba(56, 189, 248, 0.16)',
+    color: '#7dd3fc',
+  },
+  shareBtn: {
+    padding: '6px 14px',
+    borderRadius: '999px',
+    border: 'none',
+    backgroundColor: '#0ea5e9',
+    color: '#ffffff',
+    fontSize: '13px',
+    fontWeight: 600,
+    cursor: 'pointer',
+  },
+  errorBanner: {
+    margin: '8px 12px 0',
+    padding: '10px 12px',
+    borderRadius: '10px',
+    backgroundColor: 'rgba(127, 29, 29, 0.55)',
+    border: '1px solid rgba(248, 113, 113, 0.45)',
+    color: '#fecaca',
+    fontSize: '13px',
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: '8px',
+  },
+  bannerClose: {
+    background: 'none',
+    border: 'none',
+    color: '#fecaca',
+    fontSize: '15px',
+    cursor: 'pointer',
+  },
+  noticeBanner: {
+    margin: '8px 12px 0',
+    padding: '8px 12px',
+    borderRadius: '10px',
+    backgroundColor: 'rgba(14, 165, 233, 0.18)',
+    border: '1px solid rgba(56, 189, 248, 0.35)',
+    color: '#bae6fd',
+    fontSize: '13px',
+    textAlign: 'center',
+  },
+  main: {
+    flex: 1,
+    display: 'flex',
+    flexDirection: 'column',
+    width: '100%',
+    maxWidth: '900px',
+    margin: '0 auto',
+  },
+  stage: {
+    position: 'relative',
+    width: '100%',
+    minHeight: '72dvh',
+    backgroundColor: '#05070c',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+    userSelect: 'none',
+  },
+  stageImg: {
+    width: '100%',
+    height: '72dvh',
+    objectFit: 'contain',
+    transition: 'transform 0.2s ease',
+    display: 'block',
+  },
+  counterBadge: {
+    position: 'absolute',
+    top: '12px',
+    left: '12px',
+    padding: '4px 10px',
+    borderRadius: '8px',
+    backgroundColor: 'rgba(15, 23, 42, 0.78)',
+    color: '#f8fafc',
+    fontSize: '12px',
+    fontWeight: 600,
+  },
+  zoomBtn: {
+    position: 'absolute',
+    top: '12px',
+    right: '12px',
+    width: '32px',
+    height: '32px',
+    borderRadius: '8px',
+    border: '1px solid rgba(148, 163, 184, 0.3)',
+    backgroundColor: 'rgba(15, 23, 42, 0.78)',
+    color: '#f8fafc',
+    fontSize: '18px',
+    lineHeight: 1,
+    cursor: 'pointer',
+  },
+  arrowBtn: {
+    position: 'absolute',
+    top: '50%',
+    transform: 'translateY(-50%)',
+    width: '38px',
+    height: '38px',
+    borderRadius: '999px',
+    border: '1px solid rgba(148, 163, 184, 0.25)',
+    backgroundColor: 'rgba(15, 23, 42, 0.72)',
+    color: '#f8fafc',
+    fontSize: '22px',
+    lineHeight: 1,
+    cursor: 'pointer',
+  },
+  controlsWrap: {
+    padding: '10px 12px 18px',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '10px',
+  },
+  navRow: {
+    display: 'grid',
+    gridTemplateColumns: '1fr auto 1fr',
+    alignItems: 'center',
+    gap: '8px',
+  },
+  navBtn: {
+    padding: '10px 12px',
+    borderRadius: '10px',
+    border: '1px solid rgba(148, 163, 184, 0.22)',
+    backgroundColor: '#111827',
+    color: '#f1f5f9',
+    fontSize: '14px',
+    fontWeight: 600,
+    cursor: 'pointer',
+  },
+  modeTag: {
+    fontSize: '12px',
+    color: '#94a3b8',
+    padding: '0 8px',
+    textAlign: 'center',
+  },
+  thumbStrip: {
+    display: 'flex',
+    gap: '8px',
+    overflowX: 'auto',
+    paddingBottom: '4px',
+  },
+  thumbBtn: {
+    padding: 0,
+    borderRadius: '8px',
+    border: '2px solid transparent',
+    overflow: 'hidden',
+    flexShrink: 0,
+    width: '62px',
+    height: '62px',
+    backgroundColor: '#111827',
+    cursor: 'pointer',
+  },
+  thumbImg: {
+    width: '100%',
+    height: '100%',
+    objectFit: 'cover',
+    display: 'block',
+  },
+  editBar: {
+    display: 'flex',
+    gap: '8px',
+    marginTop: '2px',
+  },
+  primaryBtn: {
+    flex: 1,
+    padding: '10px 14px',
+    borderRadius: '10px',
+    border: 'none',
+    backgroundColor: '#0284c7',
+    color: '#ffffff',
+    fontSize: '14px',
+    fontWeight: 600,
+    cursor: 'pointer',
+  },
+  dangerBtn: {
+    padding: '10px 14px',
+    borderRadius: '10px',
+    border: '1px solid rgba(248, 113, 113, 0.35)',
+    backgroundColor: 'rgba(127, 29, 29, 0.35)',
+    color: '#fca5a5',
+    fontSize: '14px',
+    fontWeight: 600,
+    cursor: 'pointer',
+  },
+  emptyBox: {
+    flex: 1,
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: '32px 16px',
+    gap: '12px',
+    color: '#94a3b8',
+  },
+  emptyTitle: {
+    margin: 0,
+    fontSize: '15px',
+  },
+};
