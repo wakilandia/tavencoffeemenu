@@ -525,7 +525,7 @@ export default function App() {
               type="text"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder="taven.admin"
+              placeholder="Enter Username"
               autoComplete="username"
               style={styles.inputField}
               required
