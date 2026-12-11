@@ -36,7 +36,6 @@ export default function App() {
   const [notice, setNotice] = useState('');
   const [isShareView, setIsShareView] = useState(false);
 
-  // Landing login state
   const [isAuthenticated, setIsAuthenticated] = useState(() => {
     try {
       return localStorage.getItem(AUTH_STORAGE_KEY) === 'true';
@@ -55,7 +54,8 @@ export default function App() {
     }
   });
   const [username, setUsername] = useState('');
-  const [showPassword, setShowPassword] = useState('false');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loginError, setLoginError] = useState('');
 
   const [isEditMode, setIsEditMode] = useState(() => {
@@ -140,6 +140,7 @@ export default function App() {
       setIsEditMode(true);
       setShowLandingLogin(false);
       setPassword('');
+      setShowPassword(false);
       try {
         localStorage.setItem(AUTH_STORAGE_KEY, 'true');
       } catch {
@@ -155,6 +156,7 @@ export default function App() {
     setIsAuthenticated(false);
     setIsEditMode(false);
     setShowLandingLogin(true);
+    setShowPassword(false);
     try {
       localStorage.removeItem(AUTH_STORAGE_KEY);
     } catch {
@@ -525,7 +527,7 @@ export default function App() {
               type="text"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder="Enter Username"
+              placeholder="Enter username"
               autoComplete="username"
               style={styles.inputField}
               required
@@ -533,59 +535,59 @@ export default function App() {
           </label>
 
           <label style={styles.inputLabel}>
-  Password
-  <div style={styles.passwordWrap}>
-    <input
-      type={showPassword ? 'text' : 'password'}
-      value={password}
-      onChange={(e) => setPassword(e.target.value)}
-      placeholder="Enter password"
-      autoComplete="current-password"
-      style={styles.passwordInput}
-      required
-    />
-    <button
-      type="button"
-      onClick={() => setShowPassword((prev) => !prev)}
-      aria-label={showPassword ? 'Hide password' : 'Show password'}
-      aria-pressed={showPassword}
-      style={styles.eyeBtn}
-    >
-      {showPassword ? (
-        <svg
-          width="18"
-          height="18"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M17.94 17.94A10.94 10.94 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
-          <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
-          <line x1="1" y1="1" x2="23" y2="23" />
-        </svg>
-      ) : (
-        <svg
-          width="18"
-          height="18"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-          <circle cx="12" cy="12" r="3" />
-        </svg>
-      )}
-    </button>
-  </div>
-</label>
+            Password
+            <div style={styles.passwordWrap}>
+              <input
+                type={showPassword ? 'text' : 'password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Enter password"
+                autoComplete="current-password"
+                style={styles.passwordInput}
+                required
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                aria-pressed={showPassword}
+                style={styles.eyeBtn}
+              >
+                {showPassword ? (
+                  <svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M17.94 17.94A10.94 10.94 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+                    <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+                    <line x1="1" y1="1" x2="23" y2="23" />
+                  </svg>
+                ) : (
+                  <svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                )}
+              </button>
+            </div>
+          </label>
 
           <button type="submit" style={styles.loginSubmitBtn}>
             Sign In
@@ -924,6 +926,38 @@ const styles = {
     color: '#f8fafc',
     fontSize: '14px',
     outline: 'none',
+    boxSizing: 'border-box',
+  },
+  passwordWrap: {
+    position: 'relative',
+    display: 'flex',
+    alignItems: 'center',
+    width: '100%',
+  },
+  passwordInput: {
+    width: '100%',
+    padding: '11px 42px 11px 12px',
+    borderRadius: '10px',
+    border: '1px solid rgba(148, 163, 184, 0.28)',
+    backgroundColor: '#0b0f17',
+    color: '#f8fafc',
+    fontSize: '14px',
+    outline: 'none',
+    boxSizing: 'border-box',
+  },
+  eyeBtn: {
+    position: 'absolute',
+    right: '8px',
+    top: '50%',
+    transform: 'translateY(-50%)',
+    background: 'none',
+    border: 'none',
+    color: '#94a3b8',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: '4px',
+    cursor: 'pointer',
   },
   loginSubmitBtn: {
     marginTop: '4px',
@@ -1231,36 +1265,5 @@ const styles = {
   emptyTitle: {
     margin: 0,
     fontSize: '15px',
-  },
-  passwordWrap: {
-    position: 'relative',
-    display: 'flex',
-    alignItems: 'center',
-    width: '100%',
-  },
-  passwordInput: {
-    width: '100%',
-    padding: '11px 42px 11px 12px',
-    borderRadius: '10px',
-    border: '1px solid rgba(148, 163, 184, 0.28)',
-    backgroundColor: '#0b0f17',
-    color: '#f8fafc',
-    fontSize: '14px',
-    outline: 'none',
-    boxSizing: 'border-box',
-  },
-  eyeBtn: {
-    position: 'absolute',
-    right: '8px',
-    top: '50%',
-    transform: 'translateY(-50%)',
-    background: 'none',
-    border: 'none',
-    color: '#94a3b8',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: '4px',
-    cursor: 'pointer',
   },
 };
