@@ -3,6 +3,9 @@ import { supabase } from './supabaseClient';
 
 const BUCKET = 'pixvault-images';
 const DEFAULT_ALBUM_TITLE = 'Taven Coffee Menu';
+const ADMIN_USER = 'taven.admin';
+const ADMIN_PASS = 'taven123coffee';
+const AUTH_STORAGE_KEY = 'taven_admin_auth';
 const MIN_SCALE = 1;
 const MAX_SCALE = 4;
 
@@ -32,7 +35,37 @@ export default function App() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [isShareView, setIsShareView] = useState(false);
-  const [isEditMode, setIsEditMode] = useState(false);
+
+  // Landing login state
+  const [isAuthenticated, setIsAuthenticated] = useState(() => {
+    try {
+      return localStorage.getItem(AUTH_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [showLandingLogin, setShowLandingLogin] = useState(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const isShared = params.get('view') === 'share';
+      const authed = localStorage.getItem(AUTH_STORAGE_KEY) === 'true';
+      return !isShared && !authed;
+    } catch {
+      return true;
+    }
+  });
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [loginError, setLoginError] = useState('');
+
+  const [isEditMode, setIsEditMode] = useState(() => {
+    try {
+      return localStorage.getItem(AUTH_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+
   const [scale, setScale] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
@@ -42,7 +75,7 @@ export default function App() {
   const stageRef = useRef(null);
   const lastTapTime = useRef(0);
   const gestureRef = useRef({
-    mode: null, // 'swipe' | 'pan' | 'pinch'
+    mode: null,
     startX: 0,
     startY: 0,
     startPanX: 0,
@@ -73,7 +106,12 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     const shareFlag = params.get('view') === 'share';
     setIsShareView(shareFlag);
-    setIsEditMode(!shareFlag);
+
+    if (shareFlag) {
+      setShowLandingLogin(false);
+      setIsEditMode(false);
+    }
+
     loadAlbumAndImages(params.get('album'));
   }, []);
 
@@ -93,6 +131,36 @@ export default function App() {
       document.removeEventListener('webkitfullscreenchange', onFullscreenChange);
     };
   }, []);
+
+  function handleLoginSubmit(e) {
+    e.preventDefault();
+    if (username.trim() === ADMIN_USER && password === ADMIN_PASS) {
+      setLoginError('');
+      setIsAuthenticated(true);
+      setIsEditMode(true);
+      setShowLandingLogin(false);
+      setPassword('');
+      try {
+        localStorage.setItem(AUTH_STORAGE_KEY, 'true');
+      } catch {
+        // ignore storage errors
+      }
+      showToast('Signed in as taven.admin');
+    } else {
+      setLoginError('Invalid username or password.');
+    }
+  }
+
+  function handleLogout() {
+    setIsAuthenticated(false);
+    setIsEditMode(false);
+    setShowLandingLogin(true);
+    try {
+      localStorage.removeItem(AUTH_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }
 
   async function loadAlbumAndImages(requestedId) {
     setLoading(true);
@@ -347,7 +415,6 @@ export default function App() {
     }
   }
 
-  // Desktop mouse pan when zoomed
   function handleMouseDown(e) {
     if (scale <= 1.01 || e.button !== 0) return;
     gestureRef.current = {
@@ -440,7 +507,59 @@ export default function App() {
   }
 
   const currentImage = images[activeIndex] || null;
-  const canEdit = isEditMode && !isShareView;
+  const canEdit = isAuthenticated && isEditMode && !isShareView;
+
+  if (showLandingLogin && !isShareView) {
+    return (
+      <div style={styles.loginPage}>
+        <form onSubmit={handleLoginSubmit} style={styles.loginCard}>
+          <div style={styles.loginBadge}>TAVEN COFFEE</div>
+          <h1 style={styles.loginTitle}>{DEFAULT_ALBUM_TITLE}</h1>
+          <p style={styles.loginSubtitle}>Sign in to manage menu pages</p>
+
+          {loginError && <div style={styles.loginError}>{loginError}</div>}
+
+          <label style={styles.inputLabel}>
+            Username
+            <input
+              type="text"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              placeholder="taven.admin"
+              autoComplete="username"
+              style={styles.inputField}
+              required
+            />
+          </label>
+
+          <label style={styles.inputLabel}>
+            Password
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="••••••••••••"
+              autoComplete="current-password"
+              style={styles.inputField}
+              required
+            />
+          </label>
+
+          <button type="submit" style={styles.loginSubmitBtn}>
+            Sign In
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowLandingLogin(false)}
+            style={styles.guestBtn}
+          >
+            View Menu as Guest
+          </button>
+        </form>
+      </div>
+    );
+  }
 
   return (
     <div style={styles.page}>
@@ -448,16 +567,34 @@ export default function App() {
         <div style={styles.brandTitle}>{DEFAULT_ALBUM_TITLE}</div>
 
         <div style={styles.headerActions}>
-          {!isShareView && (
+          {!isShareView && isAuthenticated && (
+            <>
+              <button
+                type="button"
+                onClick={() => setIsEditMode((v) => !v)}
+                style={{
+                  ...styles.pillBtn,
+                  ...(isEditMode ? styles.pillBtnActive : {}),
+                }}
+              >
+                {isEditMode ? 'Done' : 'Edit'}
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                style={styles.pillBtn}
+              >
+                Logout
+              </button>
+            </>
+          )}
+          {!isShareView && !isAuthenticated && (
             <button
               type="button"
-              onClick={() => setIsEditMode((v) => !v)}
-              style={{
-                ...styles.pillBtn,
-                ...(isEditMode ? styles.pillBtnActive : {}),
-              }}
+              onClick={() => setShowLandingLogin(true)}
+              style={styles.pillBtn}
             >
-              {isEditMode ? 'Done' : 'Edit'}
+              Admin Login
             </button>
           )}
           <button type="button" onClick={handleShare} style={styles.shareBtn}>
@@ -604,9 +741,9 @@ export default function App() {
                 <span style={styles.modeTag}>
                   {isZoomed
                     ? 'Drag to pan · Pinch or − to reset'
-                    : isShareView || !isEditMode
-                    ? 'View Only'
-                    : 'Editing'}
+                    : canEdit
+                    ? 'Editing'
+                    : 'View Only'}
                 </span>
 
                 <button
@@ -678,6 +815,95 @@ export default function App() {
 }
 
 const styles = {
+  loginPage: {
+    minHeight: '100dvh',
+    backgroundColor: '#0b0f17',
+    color: '#f8fafc',
+    fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: '20px',
+  },
+  loginCard: {
+    width: '100%',
+    maxWidth: '380px',
+    backgroundColor: '#111827',
+    border: '1px solid rgba(148, 163, 184, 0.2)',
+    borderRadius: '16px',
+    padding: '24px 20px',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '14px',
+  },
+  loginBadge: {
+    alignSelf: 'flex-start',
+    padding: '4px 10px',
+    borderRadius: '999px',
+    backgroundColor: 'rgba(14, 165, 233, 0.16)',
+    border: '1px solid rgba(56, 189, 248, 0.35)',
+    color: '#7dd3fc',
+    fontSize: '11px',
+    fontWeight: 700,
+    letterSpacing: '0.06em',
+  },
+  loginTitle: {
+    margin: 0,
+    fontSize: '22px',
+    fontWeight: 700,
+    color: '#f8fafc',
+  },
+  loginSubtitle: {
+    margin: '-6px 0 2px',
+    fontSize: '13px',
+    color: '#94a3b8',
+  },
+  loginError: {
+    padding: '10px 12px',
+    borderRadius: '10px',
+    backgroundColor: 'rgba(127, 29, 29, 0.55)',
+    border: '1px solid rgba(248, 113, 113, 0.45)',
+    color: '#fecaca',
+    fontSize: '13px',
+  },
+  inputLabel: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '6px',
+    fontSize: '13px',
+    fontWeight: 600,
+    color: '#e2e8f0',
+  },
+  inputField: {
+    padding: '11px 12px',
+    borderRadius: '10px',
+    border: '1px solid rgba(148, 163, 184, 0.28)',
+    backgroundColor: '#0b0f17',
+    color: '#f8fafc',
+    fontSize: '14px',
+    outline: 'none',
+  },
+  loginSubmitBtn: {
+    marginTop: '4px',
+    padding: '11px 14px',
+    borderRadius: '10px',
+    border: 'none',
+    backgroundColor: '#0284c7',
+    color: '#ffffff',
+    fontSize: '14px',
+    fontWeight: 600,
+    cursor: 'pointer',
+  },
+  guestBtn: {
+    padding: '10px 14px',
+    borderRadius: '10px',
+    border: '1px solid rgba(148, 163, 184, 0.24)',
+    backgroundColor: 'transparent',
+    color: '#cbd5e1',
+    fontSize: '13px',
+    fontWeight: 600,
+    cursor: 'pointer',
+  },
   page: {
     minHeight: '100dvh',
     backgroundColor: '#0b0f17',
