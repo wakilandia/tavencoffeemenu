@@ -55,7 +55,7 @@ export default function App() {
     }
   });
   const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState('false');
   const [loginError, setLoginError] = useState('');
 
   const [isEditMode, setIsEditMode] = useState(() => {
