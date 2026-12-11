@@ -145,7 +145,7 @@ export default function App() {
       } catch {
         // ignore storage errors
       }
-      showToast('Signed in as taven.admin');
+      showToast('Signed in');
     } else {
       setLoginError('Invalid username or password.');
     }
